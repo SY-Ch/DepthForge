@@ -29,3 +29,22 @@ val_evaluator = dict(
     type="DGIoUMetric", iou_metrics=["mIoU"], dataset_keys=["citys", "map", "bdd"]
 )
 test_evaluator = val_evaluator
+
+tta_pipeline = [
+    dict(type="LoadImageFromFile", imdecode_backend="pillow"),
+    dict(
+        type="TestTimeAug",
+        transforms=[
+            [
+                dict(type="Resize", scale=(1024, 512), keep_ratio=True),
+                dict(type="Resize", scale=(1536, 768), keep_ratio=True),
+            ],
+            [
+                dict(type="RandomFlip", prob=0.0),
+                dict(type="RandomFlip", prob=1.0),
+            ],
+            [dict(type="LoadAnnotations", imdecode_backend="pillow")],
+            [dict(type="PackSegInputs")],
+        ],
+    ),
+]

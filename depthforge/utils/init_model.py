@@ -1,98 +1,89 @@
 # Copyright (c) OpenMMLab. All rights reserved.
-import warnings
-from collections import defaultdict
+import logging
+import os
 from pathlib import Path
-from typing import Optional, Sequence, Union
-from mmengine import Config
-from mmengine.registry import init_default_scope
-from mmengine.runner import load_checkpoint
-from mmseg.registry import MODELS
-from mmseg.utils import SampleList, dataset_aliases, get_classes, get_palette
-from depthforge.hooks.load_backbone_hook import load_backbone
+from typing import Optional, Union
+
 import torch
+from mmengine import Config
+from mmengine.logging import MMLogger
+from mmengine.registry import init_default_scope
+from mmseg.registry import MODELS
+from mmseg.utils import dataset_aliases, get_classes, get_palette
+
+from depthforge.hooks.load_backbone_hook import load_backbone
+
+os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
 
 
 def init_model(
     config: Union[str, Path, Config],
-    checkpoint=None,
+    checkpoint: Optional[Union[str, Path, dict]] = None,
     device: str = "cuda:0",
     cfg_options: Optional[dict] = None,
+    backbone_checkpoint: Optional[str] = None,
 ):
-    """Initialize a segmentor from config file.
-
-    Args:
-        config (str, :obj:`Path`, or :obj:`mmengine.Config`): Config file path,
-            :obj:`Path`, or the config object.
-        checkpoint:
-            if type==str: load checkpoint path directly
-            if type==dict: load checkpoint ['backbone'] and checkpoint['rein_head'].
-        device (str, optional) CPU/CUDA device option. Default 'cuda:0'.
-            Use 'cpu' for loading model on CPU.
-        cfg_options (dict, optional): Options to override some settings in
-            the used config.
-    Returns:
-        nn.Module: The constructed segmentor.
-    """
+    """Initialize a DepthForge segmentor from config and adapter/head checkpoint."""
     if isinstance(config, (str, Path)):
-        config = Config.fromfile(config)
+        config = Config.fromfile(str(config))
     elif not isinstance(config, Config):
         raise TypeError(
-            "config must be a filename or Config object, "
-            "but got {}".format(type(config))
+            f"config must be a filename or Config object, got {type(config)}"
         )
+
     if cfg_options is not None:
         config.merge_from_dict(cfg_options)
-    elif "init_cfg" in config.model.backbone:
-        config.model.backbone.init_cfg = None
+    if backbone_checkpoint:
+        config.model.backbone.init_cfg = dict(
+            type="Pretrained", checkpoint=backbone_checkpoint
+        )
+
     config.model.pretrained = None
     config.model.train_cfg = None
     init_default_scope(config.get("default_scope", "mmseg"))
+    MMLogger.get_instance("mmengine", log_level=logging.WARNING)
 
     model = MODELS.build(config.model)
+    model.init_weights()
+
     if checkpoint is not None:
-        if isinstance(checkpoint, str):
-            checkpoint = torch.load(checkpoint, map_location="cpu")
+        if isinstance(checkpoint, (str, Path)):
+            ckpt = torch.load(str(checkpoint), map_location="cpu", weights_only=False)
         elif isinstance(checkpoint, dict):
-            backbone = checkpoint["backbone"]
-            rein_head = checkpoint["rein_head"]
-            checkpoint = torch.load(rein_head, map_location="cpu")
-            load_backbone(checkpoint, backbone)
+            head_key = "depthforge_head" if "depthforge_head" in checkpoint else "rein_head"
+            ckpt = torch.load(checkpoint[head_key], map_location="cpu", weights_only=False)
+            if checkpoint.get("backbone"):
+                load_backbone(ckpt, checkpoint["backbone"])
         else:
-            raise NotImplementedError()
-        if "meta" not in checkpoint:
-            checkpoint["meta"] = {}
-        dataset_meta = checkpoint["meta"].get("dataset_meta", None)
-        # save the dataset_meta in the model for convenience
-        if "dataset_meta" in checkpoint.get("meta", {}):
-            # mmseg 1.x
-            model.dataset_meta = dataset_meta
-        elif "CLASSES" in checkpoint.get("meta", {}):
-            # < mmseg 1.x
-            classes = checkpoint["meta"]["CLASSES"]
-            palette = checkpoint["meta"]["PALETTE"]
-            model.dataset_meta = {"classes": classes, "palette": palette}
-        else:
-            warnings.simplefilter("once")
-            warnings.warn(
-                "dataset_meta or class names are not saved in the "
-                "checkpoint's meta data, classes and palette will be"
-                "set according to num_classes "
-            )
-            num_classes = model.decode_head.num_classes
-            dataset_name = None
-            for name in dataset_aliases.keys():
-                if len(get_classes(name)) == num_classes:
-                    dataset_name = name
-                    break
-            if dataset_name is None:
-                warnings.warn("No suitable dataset found, use Cityscapes by default")
-                dataset_name = "cityscapes"
+            raise TypeError(f"Unsupported checkpoint type: {type(checkpoint)}")
+
+        state_dict = ckpt.get("state_dict", ckpt)
+        model.load_state_dict(state_dict, strict=False)
+
+        meta = ckpt.get("meta", {})
+        if "dataset_meta" in meta:
+            model.dataset_meta = meta["dataset_meta"]
+        elif "CLASSES" in meta:
             model.dataset_meta = {
-                "classes": get_classes(dataset_name),
-                "palette": get_palette(dataset_name),
+                "classes": meta["CLASSES"],
+                "palette": meta["PALETTE"],
             }
-    model.cfg = config  # save the config in the model for convenience
-    model.load_state_dict(checkpoint["state_dict"])
+
+    if not hasattr(model, "dataset_meta") or not model.dataset_meta:
+        num_classes = model.decode_head.num_classes
+        matched_name = None
+        for name in dataset_aliases.keys():
+            if len(get_classes(name)) == num_classes:
+                matched_name = name
+                break
+        if matched_name is None:
+            matched_name = "cityscapes"
+        model.dataset_meta = {
+            "classes": get_classes(matched_name),
+            "palette": get_palette(matched_name),
+        }
+
+    model.cfg = config
     model.to(device)
     model.eval()
     return model

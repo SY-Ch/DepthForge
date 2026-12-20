@@ -1,6 +1,5 @@
 gta_type = "CityscapesDataset"
 gta_root = "./data/gta"
-# gta_root = "data/gta/"
 gta_crop_size = (512, 512)
 gta_train_pipeline = [
     dict(type="LoadImageFromFile", imdecode_backend="pillow"),
@@ -13,10 +12,8 @@ gta_train_pipeline = [
 ]
 gta_test_pipeline = [
     dict(type="LoadImageFromFile", imdecode_backend="pillow"),
+    dict(type="Resize", scale=(1280, 720), keep_ratio=True),
     dict(type="LoadAnnotations", imdecode_backend="pillow"),
-    dict(type="Resize", scale=(1280, 720)),
-    # add loading annotation after ``Resize`` because ground truth
-    # does not need to do resize data transform
     dict(type="PackSegInputs"),
 ]
 train_gta = dict(

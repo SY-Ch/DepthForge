@@ -2,35 +2,35 @@
 import argparse
 import os
 import os.path as osp
+import warnings
 
+os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
 os.chdir(osp.abspath(osp.dirname(osp.dirname(__file__))))
 import sys
 
 sys.path.append(os.curdir)
 
-from mmengine.config import Config
-from mmseg.utils import get_classes, get_palette
-from mmengine.runner.checkpoint import _load_checkpoint
-from depthforge.utils import init_model
-from mmseg.apis import inference_model
-import depthforge
-import tqdm
 import mmengine
-import torch
 import numpy as np
+from mmengine.config import Config
+from mmseg.apis import inference_model
+from mmseg.utils import get_classes, get_palette
 from PIL import Image
+import torch
+import tqdm
 
-import warnings
+import depthforge  # noqa: F401
+from depthforge.utils import init_model
 
 warnings.filterwarnings("ignore")
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="MMSeg test (and eval) a model")
-    parser.add_argument("config", help="Path to the training configuration file.")
+    parser = argparse.ArgumentParser(description="Visualize DepthForge predictions on images")
+    parser.add_argument("config", help="Path to the configuration file.")
     parser.add_argument(
         "checkpoint",
-        help="Path to the checkpoint file for both the depthforge and head models.",
+        help="Path to the DepthForge checkpoint file.",
     )
     parser.add_argument(
         "images", help="Directory or file path of images to be processed."
@@ -38,97 +38,70 @@ def parse_args():
     parser.add_argument(
         "--suffix",
         default=".png",
-        help="File suffix to filter images in the directory. Default is '.png'.",
+        help="File suffix to filter images in a directory (default: '.png').",
     )
     parser.add_argument(
         "--not-recursive",
         action="store_false",
-        help="Whether to search images recursively in subfolders. Default is recursive.",
+        help="Disable recursive search in subfolders.",
     )
     parser.add_argument(
         "--search-key",
         default="",
-        help="Keyword to filter images within the directory. Default is no filtering.",
+        help="Keyword to filter image paths within the directory.",
     )
     parser.add_argument(
         "--backbone",
-        default="checkpoints/dinov2_vitl14_converted_1024x1024.pth",
-        help="Path to the backbone model checkpoint. Default is 'checkpoints/dinov2_vitl14_converted_1024x1024.pth'.",
+        default="",
+        help="Optional path to converted backbone checkpoint override.",
     )
     parser.add_argument(
         "--save_dir",
+        "--save-dir",
+        dest="save_dir",
         default="work_dirs/show",
-        help="Directory to save the output images. Default is 'work_dirs/show'.",
-    )
-    parser.add_argument(
-        "--tta",
-        action="store_true",
-        help="Enable test time augmentation. Default is disabled.",
+        help="Directory to save rendered visualizations.",
     )
     parser.add_argument(
         "--device",
         default="cuda:0",
-        help="Device to use for computation. Default is 'cuda:0'.",
+        help="Device used for inference (default: 'cuda:0').",
     )
-    args = parser.parse_args()
-    return args
+    return parser.parse_args()
 
 
-def load_backbone(checkpoint: dict, backbone_path: str) -> None:
-    converted_backbone_weight = _load_checkpoint(backbone_path, map_location="cpu")
-    if "state_dict" in checkpoint:
-        checkpoint["state_dict"].update(
-            {f"backbone.{k}": v for k, v in converted_backbone_weight.items()}
-        )
-    else:
-        checkpoint.update(
-            {f"backbone.{k}": v for k, v in converted_backbone_weight.items()}
-        )
-
-
-classes = get_classes("cityscapes")
-palette = get_palette("cityscapes")
-
-
-def draw_sem_seg(sem_seg: torch.Tensor):
-    num_classes = len(classes)
-    sem_seg = sem_seg.data.squeeze(0)
+def draw_sem_seg(sem_seg: torch.Tensor, palette):
+    num_classes = len(palette)
+    sem_seg = sem_seg.data.squeeze(0).cpu()
     H, W = sem_seg.shape
-    ids = torch.unique(sem_seg).cpu().numpy()
-    legal_indices = ids < num_classes
-    ids = ids[legal_indices]
-    labels = np.array(ids, dtype=np.int64)
-    colors = [palette[label] for label in labels]
-    colors = [torch.tensor(color, dtype=torch.uint8).view(1, 1, 3) for color in colors]
-    result = torch.zeros([H, W, 3], dtype=torch.uint8)
-    for label, color in zip(labels, colors):
-        result[sem_seg == label, :] = color
-    return result.cpu().numpy()
+    ids = torch.unique(sem_seg).numpy()
+    ids = ids[(ids >= 0) & (ids < num_classes)]
+    result = np.zeros((H, W, 3), dtype=np.uint8)
+    sem_np = sem_seg.numpy()
+    for label in ids:
+        result[sem_np == int(label)] = np.array(palette[int(label)], dtype=np.uint8)
+    return result
 
 
 def main():
     args = parse_args()
 
-    # load config
     cfg = Config.fromfile(args.config)
     if "test_pipeline" not in cfg:
         cfg.test_pipeline = [
             dict(type="LoadImageFromFile"),
-            dict(
-                keep_ratio=True,
-                scale=(
-                    1920,
-                    1080,
-                ),
-                type="Resize",
-            ),
+            dict(type="Resize", scale=(1024, 512), keep_ratio=True),
             dict(type="PackSegInputs"),
         ]
-    model = init_model(cfg, args.checkpoint, device=args.device)
-    model = model.cuda(args.device)
-    state_dict = model.state_dict()
-    load_backbone(state_dict, args.backbone)
-    model.load_state_dict(state_dict)
+
+    model = init_model(
+        cfg,
+        args.checkpoint,
+        device=args.device,
+        backbone_checkpoint=args.backbone or None,
+    )
+    palette = model.dataset_meta.get("palette", get_palette("cityscapes"))
+
     mmengine.mkdir_or_exist(args.save_dir)
     images = []
     if osp.isfile(args.images):
@@ -140,20 +113,21 @@ def main():
             if args.search_key in im:
                 images.append(osp.join(args.images, im))
     else:
-        raise NotImplementedError()
-    print(f"Collect {len(images)} images")
+        raise FileNotFoundError(f"Image path not found: {args.images}")
+
+    print(f"Collected {len(images)} images")
     for im_path in tqdm.tqdm(images):
         result = inference_model(model, im_path)
-        pred = draw_sem_seg(result.pred_sem_seg)
+        pred = draw_sem_seg(result.pred_sem_seg, palette)
         img = Image.open(im_path).convert("RGB")
-        pred = Image.fromarray(pred).resize(
-            [img.width, img.height], resample=Image.NEAREST
+        pred_img = Image.fromarray(pred).resize(
+            (img.width, img.height), resample=Image.NEAREST
         )
-        vis = Image.new("RGB", [img.width * 2, img.height])
+        vis = Image.new("RGB", (img.width * 2, img.height))
         vis.paste(img, (0, 0))
-        vis.paste(pred, (img.width, 0))
+        vis.paste(pred_img, (img.width, 0))
         vis.save(osp.join(args.save_dir, osp.basename(im_path)))
-    print(f"Results are saved in {args.save_dir}")
+    print(f"Results saved in {args.save_dir}")
 
 
 if __name__ == "__main__":

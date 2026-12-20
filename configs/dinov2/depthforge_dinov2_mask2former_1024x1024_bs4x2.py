@@ -9,7 +9,7 @@ model = dict(
     backbone=dict(
         img_size=1024,
         init_cfg=dict(
-            checkpoint="checkpoints/dinov2_converted_1024x1024.pth",
+            checkpoint="checkpoints/dinov2_converted_depth_1024x1024.pth",
         ),
     ),
     data_preprocessor=dict(
@@ -81,3 +81,22 @@ default_hooks = dict(
     visualization=dict(type="SegVisualizationHook"),
 )
 find_unused_parameters = True
+
+tta_pipeline = [
+    dict(type="LoadImageFromFile"),
+    dict(
+        type="TestTimeAug",
+        transforms=[
+            [
+                dict(type="Resize", scale=(1920, 1080), keep_ratio=True),
+                dict(type="Resize", scale=(2048, 1024), keep_ratio=True),
+            ],
+            [
+                dict(type="RandomFlip", prob=0.0),
+                dict(type="RandomFlip", prob=1.0),
+            ],
+            [dict(type="LoadAnnotations")],
+            [dict(type="PackSegInputs")],
+        ],
+    ),
+]

@@ -1,208 +1,239 @@
 # [ICCV 2025] Stronger, Steadier & Superior: Geometric Consistency in Depth VFM Forges Domain Generalized Semantic Segmentation
 
+Official PyTorch implementation of **DepthForge** (ICCV 2025):
+
+> **Stronger, Steadier & Superior: Geometric Consistency in Depth VFM Forges Domain Generalized Semantic Segmentation**  
+> Siyu Chen, Ting Han, Changshe Zhang, Xin Luo, Meiliu Wu, Guorong Cai, Jinhe Su  
+> *IEEE/CVF International Conference on Computer Vision (ICCV), 2025*
+
+<p align="center">
+  <img src="assets/framework.png" alt="DepthForge Framework" width="95%"/>
+</p>
+
+---
+
+## Highlights
+
+- **Zero Submodule Hassle**: Built-in `Depth-Anything-V2` integration with automatic patch/positional embedding adaptation (`512x512` and `1024x1024` out-of-the-box).
+- **Lightweight PEFT Checkpoints**: Only `2.99M` trainable parameters in the backbone (`27.91M` total trainable parameters with the `DQCM` Mask2Former head; `~107 MB` per checkpoint).
+- **Unified Evaluation**: Single commands reproduce both `Cityscapes -> ACDC + BDD100K + Mapillary + GTA5` (Tables 1 & 2) and `GTA5 -> Cityscapes + BDD100K + Mapillary` (Table 3).
+
+---
+
+## Model Zoo & Benchmark Results
+
+All released checkpoints use **DINOv2-Large + Depth Anything V2-Large** (`512x512` training crop) and store only the trainable PEFT adapter (`backbone.depthforge.*`) and segmentation head (`decode_head.*`) weights (`~107 MB` each).
+
+### 1. Cityscapes Source (`Cityscapes -> ACDC + BDD100K + Mapillary + GTA5`, Tables 1 & 2)
+
+| Checkpoint | Protocol | Snow | Night | Fog | Rain | ACDC Mean | BDD100K | Mapillary | GTA5 | 7-Domain Mean | Download |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ICCV'25 Paper | Paper Reference | 75.40 | 60.40 | 81.20 | 75.40 | 73.10 | 66.19 | 75.93 | 67.24 | 71.68 | Reference |
+| `depthforge_cityscapes.pth` | Single-Scale | 74.80 | 60.17 | 81.46 | 74.92 | 72.84 | 66.05 | 71.92 | 65.50 | 70.69 | [GitHub Release](https://github.com/SY-Ch/DepthForge/releases/download/v1.0.0/depthforge_cityscapes.pth) |
+| `depthforge_cityscapes.pth` | Multi-Scale (`--tta`) | **76.19** | **61.56** | **82.76** | **76.26** | **74.19** | **66.51** | **74.83** | **65.54** | **71.95** | [GitHub Release](https://github.com/SY-Ch/DepthForge/releases/download/v1.0.0/depthforge_cityscapes.pth) |
+
+### 2. GTA5 Source (`GTA5 -> Cityscapes + BDD100K + Mapillary`, Table 3)
+
+| Checkpoint | Protocol | Cityscapes | BDD100K | Mapillary | 3-Domain Mean | Download |
+| --- | --- | --- | --- | --- | --- | --- |
+| ICCV'25 Paper | Paper Reference | 69.04 | 62.82 | 69.22 | 67.03 | Reference |
+| `depthforge_gta5.pth` | Single-Scale | 67.30 | 61.20 | 65.74 | 64.75 | [GitHub Release](https://github.com/SY-Ch/DepthForge/releases/download/v1.0.0/depthforge_gta5.pth) |
+| `depthforge_gta5.pth` | Multi-Scale (`--tta`) | **70.48** | **62.45** | **69.51** | **67.48** | [GitHub Release](https://github.com/SY-Ch/DepthForge/releases/download/v1.0.0/depthforge_gta5.pth) |
+
+---
+
 ## Installation & Environment Setup
 
 Clone the repository:
 
-```
-git clone --recursive https://github.com/anonymouse-xzrptkvyqc/DepthForge.git
+```bash
+git clone https://github.com/SY-Ch/DepthForge.git
+cd DepthForge
 ```
 
-Follow these steps to set up your environment:
+Create the environment and install dependencies:
 
-```
+```bash
 conda create -n depthforge python=3.11 -y
 conda activate depthforge
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu124 #2.6.0
+
+pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu124
 pip install -U openmim
 mim install mmengine
-
-#install mmcv
-git clone https://github.com/open-mmlab/mmcv.git
-cd mmcv
-pip install -r requirements/optional.txt
-pip install -e . -v
-
-pip install mmsegmentation
-pip install mmdet
-pip install xformers=='0.0.30' # optional for DINOv2
+mim install "mmcv>=2.1.0"
+pip install mmsegmentation mmdet
+pip install xformers  # optional for DINOv2 memory-efficient attention
 pip install -r requirements.txt
 pip install future tensorboard
 ```
-and please read [Initial_DA](https://github.com/anonymouse-9c53tp182bvz/Vireo/blob/main/vireo/models/backbones/third_party/Initial_DA.md) 
+
+---
 
 ## Dataset Preparation
 
-Prepare the datasets by converting them to the required formats. Run the following commands:
+Convert the datasets to Cityscapes `labelTrainIds` format:
 
-```
-cd DepthForge
-mkdir data
-# Convert GTA dataset (source domain)
+```bash
+mkdir -p data
+# Convert GTA5 dataset (also generates rare-class statistics for RCS)
 python tools/convert_datasets/gta.py data/gta
 # Prepare Cityscapes dataset
 python tools/convert_datasets/cityscapes.py data/cityscapes
-# Convert Mapillary to Cityscapes format (training data)
+# Convert Mapillary Vistas labels to Cityscapes 19-class trainIds
 python tools/convert_datasets/mapillary2cityscape.py data/mapillary data/mapillary/cityscapes_trainIdLabel --train_id
-# Resize Mapillary validation images to Cityscapes format
+# Resize Mapillary validation images (half resolution)
 python tools/convert_datasets/mapillary_resize.py data/mapillary/validation/images data/mapillary/cityscapes_trainIdLabel/val/label data/mapillary/half/val_img data/mapillary/half/val_label
 ```
 
-The final folder structure should look like this:
+Expected directory layout:
 
-```
+```text
 DepthForge
-├── ...
 ├── checkpoints
 │   ├── dinov2_vitl14_pretrain.pth
 │   ├── depth_anything_v2_vitl.pth
-│   ├── dinov2_converted.pth
+│   ├── dinov2_converted_depth.pth
+│   ├── depthforge_cityscapes.pth
+│   └── depthforge_gta5.pth
 ├── data
 │   ├── cityscapes
-│   │   ├── leftImg8bit
-│   │   │   ├── train
-│   │   │   ├── val
-│   │   ├── gtFine
-│   │   │   ├── train
-│   │   │   ├── val
+│   │   ├── leftImg8bit/{train,val}
+│   │   └── gtFine/{train,val}
 │   ├── bdd100k
-│   │   ├── images
-│   │   │   ├── 10k
-│   │   │   │   ├── train
-│   │   │   │   ├── val
-│   │   ├── labels
-│   │   │   ├── sem_seg
-│   │   │   │   ├── masks
-│   │   │   │   │   ├── train
-│   │   │   │   │   ├── val
+│   │   ├── images/10k/{train,val}
+│   │   └── labels/sem_seg/masks/{train,val}
 │   ├── mapillary
 │   │   ├── training
 │   │   ├── cityscapes_trainIdLabel
-│   │   ├── half
-│   │   │   ├── val_img
-│   │   │   ├── val_label
+│   │   └── half/{val_img,val_label}
 │   ├── gta
 │   │   ├── images
 │   │   ├── labels
-├── ├── adac
-│   │   ├── gt
-│   │   │   ├── fog
-│   │   │   ├── night
-│   │   │   ├── rain
-│   │   │   ├── snow
-│   │   ├── rgb_anon
-│   │   │   ├── fog
-│   │   │   ├── night
-│   │   │   ├── rain
-│   │   │   ├── snow
-├── ...
-
+│   │   ├── sample_class_stats.json
+│   │   └── samples_with_class.json
+│   └── acdc
+│       ├── gt/{fog,night,rain,snow}
+│       └── rgb_anon/{fog,night,rain,snow}
+└── ...
 ```
 
-## Pre-trained Weights & Dataset Downloads
+---
 
-**Download:** 
-Download the pre-trained weights for testing from [facebookresearch](https://dl.fbaipublicfiles.com/dinov2/dinov2_vitl14/dinov2_vitl14_pretrain.pth). Ensure the file name remains unchanged and place it in the project directory. You can also download the DepthAnything weights from [DepthAnything GitHub](https://github.com/DepthAnything/Depth-Anything-V2).
+## Foundation Backbone Preparation
 
-**Convert:** 
-
-Convert the pre-trained weights for training or evaluation by running:
+1. Download **DINOv2 ViT-L/14** (`dinov2_vitl14_pretrain.pth`) from [Meta DINOv2](https://dl.fbaipublicfiles.com/dinov2/dinov2_vitl14/dinov2_vitl14_pretrain.pth).
+2. Download **Depth Anything V2 ViT-L** (`depth_anything_v2_vitl.pth`) from [Depth-Anything-V2](https://github.com/DepthAnything/Depth-Anything-V2).
+3. Place both files under `checkpoints/` and convert them to `16x16` patch size (`512x512` default):
 
 ```bash
-python tools/convert_models/convert_dinov2_depth.py checkpoints/dinov2_vitl14_pretrain.pth checkpoints/depth_anything_v2_vitl.pth checkpoints/dinov2_converted_depth.pth
+python tools/convert_models/convert_dinov2_depth.py \
+  checkpoints/dinov2_vitl14_pretrain.pth \
+  checkpoints/depth_anything_v2_vitl.pth \
+  checkpoints/dinov2_converted_depth.pth
 ```
 
-Optional: Converting for 1024×1024 Resolution
+Optional (`1024x1024` resolution):
 
 ```bash
-python tools/convert_models/convert_dinov2_depth.py checkpoints/dinov2_vitl14_pretrain.pth checkpoints/depth_anything_v2_vitl.pth checkpoints/dinov2_converted_depth_1024x1024.pth --height 1024 --width 1024
+python tools/convert_models/convert_dinov2_depth.py \
+  checkpoints/dinov2_vitl14_pretrain.pth \
+  checkpoints/depth_anything_v2_vitl.pth \
+  checkpoints/dinov2_converted_depth_1024x1024.pth \
+  --height 1024 --width 1024
 ```
 
-Convert the pre-trained weights for DepthForge V2 training or evaluation by running:
-
-```bash
-python tools/convert_models/convert_dinov2_depthv2.py checkpoints/dinov2_vitl14_pretrain.pth checkpoints/promptda_vitl.ckpt checkpoints/dinov2_converted_depthv2.pth
-```
-
-Optional: DepthForge V2 Conversion for 1024×1024 Resolution
-
-```bash
-python tools/convert_models/convert_dinov2_depthv2.py checkpoints/dinov2_vitl14_pretrain.pth checkpoints/promptda_vitl.ckpt checkpoints/dinov2_converted_depth_1024x1024.pth
-```
-
-## Training
-
-Use the following commands to start training with different configurations. If you need to resume training from a checkpoint, simply append `--resume` to the command.
-
-*Tips: If resuming training appears to hang or shows no response for a long time, please refer to [this issue](https://github.com/open-mmlab/mmsegmentation/issues/3671) for potential solutions.*
-
-- **Cityscapes → BDD100K + Mapillary + ADAC (fog, night, rain, snow):**
-
-  ```
-  python tools/train.py configs/dinov2/depthforge_dinov2_mask2former_512x512_bs1x4_citys.py
-  # To resume training, use:
-  # python tools/train.py configs/dinov2/depthforge_dinov2_mask2former_512x512_bs1x4_citys.py --resume
-  ```
-
-- **GTAV → BDD100K + Mapillary + Cityscapes:**
-
-  ```
-  python tools/train.py configs/dinov2/depthforge_dinov2_mask2former_512x512_bs1x4.py
-  # To resume training, use:
-  # python tools/train.py configs/dinov2/depthforge_dinov2_mask2former_512x512_bs1x4.py --resume
-  ```
-
-For the updated DepthForge V2 architecture, use these commands:
-
-- **Cityscapes Configuration (DepthForge V2):**
-
-  ```
-  python tools/train.py configs/dinov2/depthforgev2_dinov2_mask2former_512x512_bs1x4_citys.py
-  # To resume training, use:
-  # python tools/train.py configs/dinov2/depthforgev2_dinov2_mask2former_512x512_bs1x4_citys.py --resume
-  ```
-
-- **GTAV Configuration (DepthForge V2):**
-
-  ```
-  python tools/train.py configs/dinov2/depthforgev2_dinov2_mask2former_512x512_bs1x4.py
-  # To resume training, use:
-  # python tools/train.py configs/dinov2/depthforgev2_dinov2_mask2former_512x512_bs1x4.py --resume
-  ```
-
-
+---
 
 ## Evaluation
 
-To evaluate a trained model, replace `<DepthForge model>.pth` with your model file and run the corresponding command. The backbone checkpoint `checkpoints/dinov2_converted.pth` is used in all evaluations:
+Evaluate trained checkpoints (the frozen backbone `checkpoints/dinov2_converted_depth.pth` is loaded automatically):
 
-- **Evaluation with GTAV-based Configuration:**
+- **Cityscapes -> ACDC (Snow, Night, Fog, Rain) + BDD100K + Mapillary + GTA5 (Tables 1 & 2):**
 
-  ```
-  python tools/test.py configs/dinov2/depthforge_dinov2_mask2former_512x512_bs1x4.py <DepthForge model>.pth --backbone checkpoints/dinov2_converted_depth.pth
-  ```
+```bash
+# Multi-GPU evaluation (with multi-scale + flip TTA)
+bash tools/dist_test.sh \
+  configs/dinov2/depthforge_dinov2_mask2former_512x512_bs1x4_citys.py \
+  checkpoints/depthforge_cityscapes.pth 4 --tta
 
-- **Evaluation with Cityscapes-based Configuration:**
+# Single-GPU single-scale evaluation
+python tools/test.py \
+  configs/dinov2/depthforge_dinov2_mask2former_512x512_bs1x4_citys.py \
+  checkpoints/depthforge_cityscapes.pth
+```
 
-  ```
-  python tools/test.py configs/dinov2/depthforge_dinov2_mask2former_512x512_bs1x4_citys.py <DepthForge model>.pth --backbone checkpoints/dinov2_converted_depth.pth
-  ```
+- **GTA5 -> Cityscapes + BDD100K + Mapillary (Table 3):**
 
-- **Evaluation with DepthForge V2 Cityscapes Configuration:**
+```bash
+# Multi-GPU evaluation (with multi-scale + flip TTA)
+bash tools/dist_test.sh \
+  configs/dinov2/depthforge_dinov2_mask2former_512x512_bs1x4.py \
+  checkpoints/depthforge_gta5.pth 4 --tta
 
-  ```
-  python tools/test.py configs/dinov2/depthforgev2_dinov2_mask2former_512x512_bs1x4_citys.py <DepthForge model>.pth --backbone checkpoints/dinov2_converted_depthv2.pth
-  ```
+# Single-GPU single-scale evaluation
+python tools/test.py \
+  configs/dinov2/depthforge_dinov2_mask2former_512x512_bs1x4.py \
+  checkpoints/depthforge_gta5.pth
+```
 
-- **Evaluation with DepthForge V2 GTAV Configuration:**
+---
 
-  ```
-  python tools/test.py configs/dinov2/depthforgev2_dinov2_mask2former_512x512_bs1x4.py <DepthForge model>.pth --backbone checkpoints/dinov2_converted_depthv2.pth
-  ```
+## Training
+
+- **Train on Cityscapes (2 GPUs, effective batch size 8):**
+
+```bash
+bash tools/dist_train.sh \
+  configs/dinov2/depthforge_dinov2_mask2former_512x512_bs1x4_citys.py 2
+```
+
+- **Train on GTA5 (2 GPUs, effective batch size 8, with Rare-Class Sampling):**
+
+```bash
+bash tools/dist_train.sh \
+  configs/dinov2/depthforge_dinov2_mask2former_512x512_bs1x4.py 2
+```
+
+For single-GPU training:
+
+```bash
+python tools/train.py configs/dinov2/depthforge_dinov2_mask2former_512x512_bs1x4_citys.py
+```
+
+---
+
+## Visualization & Video Inference
+
+```bash
+# Image / directory visualization
+python tools/visualize.py \
+  configs/dinov2/depthforge_dinov2_mask2former_512x512_bs1x4_citys.py \
+  checkpoints/depthforge_cityscapes.pth \
+  data/acdc/rgb_anon/night/val \
+  --save_dir work_dirs/vis_night
+
+# Video inference
+python tools/inference_video.py \
+  demo.mp4 \
+  configs/dinov2/depthforge_dinov2_mask2former_512x512_bs1x4_citys.py \
+  checkpoints/depthforge_cityscapes.pth \
+  --output-file work_dirs/demo_fusion.mp4
+```
+
+---
+
+## Citation
+
+```bibtex
+@inproceedings{chen2025depthforge,
+  title={Stronger, Steadier \& Superior: Geometric Consistency in Depth VFM Forges Domain Generalized Semantic Segmentation},
+  author={Chen, Siyu and Han, Ting and Zhang, Changshe and Luo, Xin and Wu, Meiliu and Cai, Guorong and Su, Jinhe},
+  booktitle={Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV)},
+  pages={8285--8295},
+  year={2025}
+}
+```
 
 ## Acknowledgment
 
-Our implementation is mainly based on following repositories. Thanks for their authors.
-
-- [MMSegmentation](https://github.com/open-mmlab/mmsegmentation)
-- [Rein](https://github.com/w1oves/Rein)
+Our implementation builds upon [MMSegmentation](https://github.com/open-mmlab/mmsegmentation), [Rein](https://github.com/w1oves/Rein), [DINOv2](https://github.com/facebookresearch/dinov2), and [Depth Anything V2](https://github.com/DepthAnything/Depth-Anything-V2). We thank the authors for their open-source contributions.

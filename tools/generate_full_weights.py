@@ -1,32 +1,39 @@
-import torch
 import argparse
+import os
+
+os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
+import torch
 
 
 def main(args):
-    segmentor_save_path = args.segmentor_save_path
-    backbone_path = args.backbone
-    rein_head_path = args.rein_head
+    head_path = args.depthforge_head or args.rein_head
+    if not head_path:
+        raise ValueError("Please specify --depthforge_head (or --rein_head).")
 
-    # Load weights from the provided paths
-    rein_head_weights = torch.load(rein_head_path, map_location="cpu")
-    backbone_weights = torch.load(backbone_path, map_location="cpu")
+    head_weights = torch.load(head_path, map_location="cpu", weights_only=False)
+    backbone_weights = torch.load(args.backbone, map_location="cpu", weights_only=False)
+    if isinstance(backbone_weights, dict) and "state_dict" in backbone_weights:
+        backbone_weights = backbone_weights["state_dict"]
 
-    # Prefix backbone weights with 'backbone.'
-    backbone_weights = {f"backbone.{k}": v for k, v in backbone_weights.items()}
+    head_sd = (
+        dict(head_weights["state_dict"])
+        if isinstance(head_weights, dict) and "state_dict" in head_weights
+        else dict(head_weights)
+    )
 
-    # Update the REIN head weights with the backbone weights
-    if "state_dict" in rein_head_weights:
-        rein_head_weights["state_dict"].update(backbone_weights)
-    else:
-        rein_head_weights.update(backbone_weights)
+    for k, v in backbone_weights.items():
+        full_k = k if k.startswith("backbone.") else f"backbone.{k}"
+        if "backbone.depthforge." in full_k and full_k in head_sd:
+            continue
+        head_sd[full_k] = v
 
-    # Save the combined weights to the specified path
-    torch.save(rein_head_weights, segmentor_save_path)
+    torch.save({"state_dict": head_sd}, args.segmentor_save_path)
+    print(f"Saved combined checkpoint to {args.segmentor_save_path}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        description="Combine pre-trained backbone weights and fine-tuned REIN head weights into a complete set of segmentor weights."
+        description="Combine converted backbone weights and trained DepthForge adapter/head weights into a standalone checkpoint."
     )
     parser.add_argument(
         "--segmentor_save_path",
@@ -34,11 +41,18 @@ if __name__ == "__main__":
         help="Path to save the combined segmentor checkpoint",
     )
     parser.add_argument(
-        "--backbone", required=True, help="Path to the pre-trained backbone weights"
+        "--backbone",
+        required=True,
+        help="Path to the converted backbone weights (checkpoints/dinov2_converted_depth.pth)",
     )
     parser.add_argument(
-        "--rein_head", required=True, help="Path to the fine-tuned REIN head weights"
+        "--depthforge_head",
+        default="",
+        help="Path to the trained DepthForge adapter + head checkpoint",
     )
-
-    args = parser.parse_args()
-    main(args)
+    parser.add_argument(
+        "--rein_head",
+        default="",
+        help="Backward-compatible alias for --depthforge_head",
+    )
+    main(parser.parse_args())

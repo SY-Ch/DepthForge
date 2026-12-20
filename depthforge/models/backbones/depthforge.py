@@ -7,8 +7,6 @@ from functools import reduce
 from operator import mul
 from torch import Tensor
 
-import matplotlib.pyplot as plt
-
 
 @MODELS.register_module()
 class DepthForge(nn.Module):

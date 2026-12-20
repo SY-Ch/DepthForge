@@ -1,6 +1,7 @@
-work_dirs/*
-data/*
-checkpoints/*
-**/__pycache__
-data
-checkpoints
+work_dirs/
+data/
+checkpoints/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+.DS_Store
